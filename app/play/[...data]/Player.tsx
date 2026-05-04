@@ -114,7 +114,12 @@ export default function PlayerContent() {
     let art: any = null;
 
     const rawData = params?.data;
-    const rawUrl = Array.isArray(rawData) ? rawData.join('/') : rawData || '';
+    let rawUrl = Array.isArray(rawData) ? rawData.join('/') : rawData || '';
+    
+    // --- VÁ LỖI MẤT DẤU GẠCH CHÉO TRONG NEXT.JS ---
+    // Tìm các chuỗi http:/ hoặc https:/ và khôi phục thành http:// hoặc https://
+    rawUrl = rawUrl.replace(/(https?):\/+/g, "$1://");
+
     const poster = searchParams.get('poster') || '';
     const querySub = searchParams.get('sub') || '';
 
@@ -640,17 +645,18 @@ export default function PlayerContent() {
     return <h3 className="error-message" style={{ color: 'white', fontFamily: 'Arial, sans-serif', textAlign: 'center', padding: '16px', zIndex: 10000, position: 'relative' }}>{error}</h3>;
   }
 
-  return (
+return (
     <>
       <style dangerouslySetInnerHTML={{__html: `
         /* 1. Import phông chữ từ Google Fonts */
         @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@600&display=swap');
 
-        /* 2. Cấu hình phông chữ có viền đen dày giống hệt ảnh cho cả 2 Sub */
-        .artplayer-app .art-subtitle, 
-        .artplayer-app .art-subtitle-secondary {
+        /* 2. Tăng sức mạnh Selector để đè hoàn toàn CSS bên page.tsx */
+        html body .artplayer-app .art-video-player .art-subtitle, 
+        html body .artplayer-app .art-subtitle-secondary {
             font-family: 'Montserrat', sans-serif !important;
-            font-weight: 600 !important;
+            font-weight: 600 !important; /* In đậm 100% giống nhau */
+            font-style: normal !important; /* Ép bỏ in nghiêng (italic) của sub song ngữ cũ nếu có */
             color: #ffffff !important;
             
             /* Đổ bóng 8 hướng để tạo viền đen (Stroke) sắc nét kết hợp bóng mờ bên dưới */
