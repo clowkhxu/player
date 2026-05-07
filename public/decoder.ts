@@ -14,8 +14,24 @@ type WorkerSuccessMessage = { id: number; ok: true; buffer: ArrayBuffer };
 type WorkerErrorMessage = { id: number; ok: false; error: string; isAborted?: boolean };
 type WorkerResponseMessage = WorkerSuccessMessage | WorkerErrorMessage;
 
+// --- LOGIC CHỐNG NÓNG MÁY ---
+function getOptimalWorkers(): number {
+  if (typeof navigator === "undefined") return 1;
+  
+  // Nhận diện thiết bị di động
+  const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+  const hardwareCores = navigator.hardwareConcurrency || 4;
+
+  if (isMobile) {
+    // Trên điện thoại: Tối đa 2 luồng để không gây nóng máy và hao pin
+    return Math.min(hardwareCores, 2);
+  }
+  // Trên PC: Giữ 4 luồng để tua video mượt nhất có thể
+  return Math.min(hardwareCores, 4);
+}
+
 let workerPool: Worker[] = [];
-let maxWorkers = 1;
+let maxWorkers = getOptimalWorkers();
 let currentWorkerIndex = 0;
 let requestId = 0;
 
@@ -30,7 +46,8 @@ const pendingRequests = new Map<
 
 const decodedTsCache = new Map<string, Promise<ArrayBuffer>>();
 
-function setLimitedCache<T>(map: Map<string, T>, key: string, value: T, max = 15) {
+// Tăng max cache lên 40 để chứa đủ bộ đệm tua mượt mà
+function setLimitedCache<T>(map: Map<string, T>, key: string, value: T, max = 40) {
   map.set(key, value);
   if (map.size > max) {
     const oldestKey = map.keys().next().value;
@@ -41,10 +58,6 @@ function setLimitedCache<T>(map: Map<string, T>, key: string, value: T, max = 15
 function getWorker(): Worker {
   if (typeof window === "undefined") {
     throw new Error("Worker không thể chạy trên Server (SSR)");
-  }
-
-  if (workerPool.length === 0) {
-    maxWorkers = navigator.hardwareConcurrency ? Math.min(navigator.hardwareConcurrency, 4) : 3;
   }
 
   if (workerPool.length < maxWorkers) {
@@ -75,6 +88,7 @@ function getWorker(): Worker {
     return worker;
   }
 
+  // Chia đều công việc cho các Worker (Round-robin)
   const worker = workerPool[currentWorkerIndex];
   currentWorkerIndex = (currentWorkerIndex + 1) % maxWorkers;
   return worker;
@@ -104,7 +118,8 @@ export function extractTsWithAbort(urlsString: string): { promise: Promise<Array
     worker.postMessage({ id, urlsString, action: "decode" });
   });
 
-  setLimitedCache(decodedTsCache, urlsString, promise, 15);
+  // Lưu vào cache với max 40
+  setLimitedCache(decodedTsCache, urlsString, promise, 40);
 
   const abort = () => {
     const req = pendingRequests.get(id);

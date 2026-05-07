@@ -1,9 +1,8 @@
-const IEND_MARKER = new Uint8Array([
-  0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-]);
-
 const SECRET_KEY = "AntiScanKey2026";
 const SECRET_KEY_BYTES = new TextEncoder().encode(SECRET_KEY);
+
+// Biến toàn cục trong Worker để ghi nhớ vị trí sau ảnh PNG (Offset)
+let learnedOffset: number | null = null;
 
 const abortControllers = new Map<number, AbortController>();
 
@@ -22,76 +21,89 @@ function normalizeUrl(fetchUrl: string): string {
   return fetchUrl;
 }
 
-function extractAppendedPngData(buffer: ArrayBuffer): Uint8Array | null {
-  const data = new Uint8Array(buffer);
-  const markerLen = IEND_MARKER.length;
+// Hàm tự động tìm Offset của TS Data
+function getTsOffset(data: Uint8Array): number {
+  if (learnedOffset !== null) return learnedOffset;
 
-  for (let j = data.length - markerLen; j >= 0; j--) {
-    if (data[j] === IEND_MARKER[0]) {
-      let match = true;
-      for (let k = 1; k < markerLen; k++) {
-        if (data[j + k] !== IEND_MARKER[k]) {
-          match = false;
-          break;
-        }
-      }
-      if (match) {
-        const start = j + markerLen;
-        return start < data.length ? data.subarray(start) : null;
-      }
+  // Tìm marker IEND (49 45 4e 44) trong 300 byte đầu tiên
+  const maxSearch = Math.min(data.length, 300);
+  for (let i = 0; i < maxSearch; i++) {
+    if (data[i] === 0x49 && data[i + 1] === 0x45 && data[i + 2] === 0x4e && data[i + 3] === 0x44) {
+      // Offset = Vị trí chữ 'I' + 4 byte 'IEND' + 4 byte CRC
+      learnedOffset = i + 8;
+      return learnedOffset;
     }
   }
-  return null;
-}
-
-function xorDecryptInPlace(data: Uint8Array) {
-  const keyLen = SECRET_KEY_BYTES.length;
-  for (let i = 0, len = data.length; i < len; i++) {
-    data[i] ^= SECRET_KEY_BYTES[i % keyLen];
-  }
+  
+  // Nếu vì lý do nào đó không tìm thấy, fallback về 70 (kích thước chuẩn thường gặp)
+  return 70;
 }
 
 async function decodeUrlsToTsBuffer(urlsString: string, signal: AbortSignal): Promise<ArrayBuffer> {
   const urls = urlsString.split("|").map((u) => u.trim()).filter(Boolean);
   if (!urls.length) throw new Error("Danh sách URL rỗng");
 
+  const responses = await Promise.all(
+    urls.map((u) => fetch(normalizeUrl(u), { cache: "force-cache", signal }))
+  );
+
   const chunks = await Promise.all(
-    urls.map(async (rawUrl) => {
-      const fetchUrl = normalizeUrl(rawUrl);
-      const response = await fetch(fetchUrl, { cache: "force-cache", signal });
-      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-      return extractAppendedPngData(await response.arrayBuffer());
+    responses.map(async (res) => {
+      if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+      return new Uint8Array(await res.arrayBuffer());
     })
   );
 
-  const validChunks = chunks.filter((c): c is Uint8Array => !!c);
-  if (!validChunks.length) throw new Error("Không tìm thấy dữ liệu TS");
+  let totalTsLength = 0;
+  const tsSubarrays: Uint8Array[] = [];
 
-  const totalLength = validChunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  const combinedData = new Uint8Array(totalLength);
-
-  let offset = 0;
-  for (const chunk of validChunks) {
-    combinedData.set(chunk, offset);
-    offset += chunk.length;
+  for (const chunk of chunks) {
+    const offset = getTsOffset(chunk);
+    if (chunk.length > offset) {
+      const tsPart = chunk.subarray(offset);
+      tsSubarrays.push(tsPart);
+      totalTsLength += tsPart.length;
+    }
   }
 
-  if (combinedData.length < 4) throw new Error("Dữ liệu không hợp lệ");
+  if (totalTsLength <= 4) throw new Error("Dữ liệu TS trống hoặc không hợp lệ");
 
-  const dataView = new DataView(combinedData.buffer, combinedData.byteOffset, combinedData.byteLength);
-  const dataSize = dataView.getUint32(0, false);
+  // Đọc 4 byte size ở đầu mảnh đầu tiên (Big Endian, unsigned)
+  const firstPart = tsSubarrays[0];
+  const dataSize = ((firstPart[0] << 24) | (firstPart[1] << 16) | (firstPart[2] << 8) | firstPart[3]) >>> 0;
 
-  if (dataSize <= 0 || dataSize > combinedData.length - 4) {
-    throw new Error("Kích thước dữ liệu TS không hợp lệ");
+  if (dataSize === 0 || dataSize > totalTsLength - 4) {
+    // Nếu sai kích thước, reset learnedOffset để học lại ở segment sau
+    learnedOffset = null; 
+    throw new Error(`Kích thước dữ liệu TS không khớp (Size: ${dataSize}, Total: ${totalTsLength - 4})`);
   }
 
-  const encryptedData = combinedData.subarray(4, 4 + dataSize);
-  xorDecryptInPlace(encryptedData);
+  // Khởi tạo Buffer chính xác kích thước và giải mã XOR trực tiếp
+  const decryptedBuffer = new ArrayBuffer(dataSize);
+  const decryptedView = new Uint8Array(decryptedBuffer);
 
-  return encryptedData.buffer.slice(
-    encryptedData.byteOffset,
-    encryptedData.byteOffset + encryptedData.byteLength
-  );
+  const keyLen = SECRET_KEY_BYTES.length;
+  let writeOffset = 0;
+  let globalReadIdx = 0;
+
+  for (const sub of tsSubarrays) {
+    for (let i = 0; i < sub.length; i++) {
+      // Bỏ qua 4 byte đầu tiên chứa thông tin size
+      if (globalReadIdx < 4) {
+        globalReadIdx++;
+        continue;
+      }
+      
+      // XOR và ghi thẳng vào Buffer cuối cùng
+      if (writeOffset < dataSize) {
+        decryptedView[writeOffset] = sub[i] ^ SECRET_KEY_BYTES[writeOffset % keyLen];
+        writeOffset++;
+      }
+      globalReadIdx++;
+    }
+  }
+
+  return decryptedBuffer;
 }
 
 self.onmessage = async (event: MessageEvent<DecodeRequestMessage>) => {
@@ -115,6 +127,7 @@ self.onmessage = async (event: MessageEvent<DecodeRequestMessage>) => {
     if (abortControllers.has(id)) {
       abortControllers.delete(id);
       const message: DecodeSuccessMessage = { id, ok: true, buffer };
+      // Sử dụng Transferables để đẩy ArrayBuffer qua Main Thread siêu tốc không tốn bộ nhớ copy
       (self as any).postMessage(message, [buffer]);
     }
   } catch (err: any) {
