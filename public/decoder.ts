@@ -14,20 +14,11 @@ type WorkerSuccessMessage = { id: number; ok: true; buffer: ArrayBuffer };
 type WorkerErrorMessage = { id: number; ok: false; error: string; isAborted?: boolean };
 type WorkerResponseMessage = WorkerSuccessMessage | WorkerErrorMessage;
 
-// --- LOGIC CHỐNG NÓNG MÁY ---
 function getOptimalWorkers(): number {
   if (typeof navigator === "undefined") return 1;
-  
-  // Nhận diện thiết bị di động
   const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
   const hardwareCores = navigator.hardwareConcurrency || 4;
-
-  if (isMobile) {
-    // Trên điện thoại: Tối đa 2 luồng để không gây nóng máy và hao pin
-    return Math.min(hardwareCores, 2);
-  }
-  // Trên PC: Giữ 4 luồng để tua video mượt nhất có thể
-  return Math.min(hardwareCores, 4);
+  return isMobile ? Math.min(hardwareCores, 2) : Math.min(hardwareCores, 4);
 }
 
 let workerPool: Worker[] = [];
@@ -46,7 +37,6 @@ const pendingRequests = new Map<
 
 const decodedTsCache = new Map<string, Promise<ArrayBuffer>>();
 
-// Tăng max cache lên 40 để chứa đủ bộ đệm tua mượt mà
 function setLimitedCache<T>(map: Map<string, T>, key: string, value: T, max = 40) {
   map.set(key, value);
   if (map.size > max) {
@@ -88,7 +78,6 @@ function getWorker(): Worker {
     return worker;
   }
 
-  // Chia đều công việc cho các Worker (Round-robin)
   const worker = workerPool[currentWorkerIndex];
   currentWorkerIndex = (currentWorkerIndex + 1) % maxWorkers;
   return worker;
@@ -104,7 +93,6 @@ export function extractTsWithAbort(urlsString: string): { promise: Promise<Array
   const id = ++requestId;
 
   const promise = new Promise<ArrayBuffer>((resolve, reject) => {
-    // Timeout 30s giải quyết triệt để rò rỉ RAM (Memory Leak)
     const timeoutId = setTimeout(() => {
       pendingRequests.delete(id);
       reject(new Error("Worker timeout (30s)"));
@@ -118,7 +106,6 @@ export function extractTsWithAbort(urlsString: string): { promise: Promise<Array
     worker.postMessage({ id, urlsString, action: "decode" });
   });
 
-  // Lưu vào cache với max 40
   setLimitedCache(decodedTsCache, urlsString, promise, 40);
 
   const abort = () => {
