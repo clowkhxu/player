@@ -117,7 +117,6 @@ export default function PlayerContent() {
     let rawUrl = Array.isArray(rawData) ? rawData.join('/') : rawData || '';
     
     // --- VÁ LỖI MẤT DẤU GẠCH CHÉO TRONG NEXT.JS ---
-    // Tìm các chuỗi http:/ hoặc https:/ và khôi phục thành http:// hoặc https://
     rawUrl = rawUrl.replace(/(https?):\/+/g, "$1://");
 
     const poster = searchParams.get('poster') || '';
@@ -390,11 +389,17 @@ export default function PlayerContent() {
                                     if (item.url) {
                                       artInstance.subtitle.url = item.url;
                                       artInstance.subtitle.show = true;
+                                      artInstance.isMainSubActive = true;
                                       updateNativeTrack(video, item.url, item.html);
                                     } else {
                                       artInstance.subtitle.show = false;
+                                      artInstance.isMainSubActive = false;
+                                      if (artInstance.template && artInstance.template.$subtitle) {
+                                        artInstance.template.$subtitle.innerHTML = '';
+                                      }
                                       updateNativeTrack(video, '', '');
                                     }
+                                    artInstance.updateFontSizeVisibility?.();
                                     return item.html;
                                   }
                                 });
@@ -407,6 +412,7 @@ export default function PlayerContent() {
                                   onSelect: async function (item: any) {
                                     const subDiv = getSecondarySubEl();
                                     if (item.url) {
+                                      artInstance.isDualSubActive = true;
                                       if (playerRef.current) playerRef.current.classList.add('has-dual-sub');
                                       if (subDiv) subDiv.style.display = 'block';
                                       try {
@@ -418,12 +424,14 @@ export default function PlayerContent() {
                                         console.error(e);
                                       }
                                     } else {
+                                      artInstance.isDualSubActive = false;
                                       if (playerRef.current) playerRef.current.classList.remove('has-dual-sub');
                                       if (subDiv) subDiv.style.display = 'none';
                                       secondaryCuesRef.current = [];
                                       secondaryCueIndexRef.current = 0;
                                       if (subDiv) subDiv.innerHTML = '';
                                     }
+                                    artInstance.updateFontSizeVisibility?.();
                                     return item.html;
                                   }
                                 });
@@ -431,8 +439,15 @@ export default function PlayerContent() {
                                 if (defaultSub && defaultSub.url) {
                                   artInstance.subtitle.url = defaultSub.url;
                                   artInstance.subtitle.show = true;
+                                  artInstance.isMainSubActive = true;
                                   updateNativeTrack(video, defaultSub.url, defaultSub.name);
+                                } else {
+                                  artInstance.isMainSubActive = false;
+                                  if (artInstance.template && artInstance.template.$subtitle) {
+                                      artInstance.template.$subtitle.innerHTML = '';
+                                  }
                                 }
+                                artInstance.updateFontSizeVisibility?.();
                             } catch (e) {}
                           }, 1000);
                         }
@@ -525,11 +540,38 @@ export default function PlayerContent() {
           updateNativeTrack(art.video, subUrl, 'Phụ đề');
         }
 
+        art.isMainSubActive = !!subUrl;
+        art.isDualSubActive = false;
+
+        art.updateFontSizeVisibility = () => {
+          const isActive = art.isMainSubActive || art.isDualSubActive;
+          
+          if (isActive) {
+              playerRef.current?.classList.add('has-active-sub');
+          } else {
+              playerRef.current?.classList.remove('has-active-sub');
+          }
+
+          const label = playerRef.current?.querySelector('.font-size-label');
+          if (label) {
+              const item = label.closest('.art-setting-item') as HTMLElement;
+              if (item) {
+                  item.style.setProperty('display', isActive ? 'flex' : 'none', 'important');
+              }
+          }
+        };
+
         art.setting.add({
-          html: 'Cỡ chữ', tooltip: '100%',
+          html: '<span class="font-size-label">Cỡ chữ</span>', tooltip: '100%',
           selector: [{ html: '80%', scale: '0.8' }, { html: '90%', scale: '0.9' }, { html: '100%', scale: '1', default: true }, { html: '115%', scale: '1.15' }, { html: '130%', scale: '1.3' }, { html: '150%', scale: '1.5' }],
           onSelect: function (item: any) { document.documentElement.style.setProperty('--sub-scale', item.scale); return item.html; },
         });
+
+        art.on('setting', () => {
+            setTimeout(() => art.updateFontSizeVisibility(), 50);
+        });
+
+        setTimeout(() => art.updateFontSizeVisibility(), 200);
 
         if (isIOS) {
           const videoEl = art.video;
@@ -679,6 +721,11 @@ return (
             margin-right: 0 !important;
             padding: 0 4px !important;
           }
+        }
+
+        /* 4. Ẩn menu cỡ chữ khi không có class has-active-sub */
+        .artplayer-app:not(.has-active-sub) .art-setting-item:has(.font-size-label) {
+            display: none !important;
         }
       `}} />
 
