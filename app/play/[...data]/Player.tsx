@@ -51,23 +51,19 @@ function parseVTT(data: string): VttCueItem[] {
   return cues;
 }
 
+// CHỈNH SỬA: Hàm cập nhật Track cho iOS mượt mà hơn
 function updateNativeTrack(video: HTMLVideoElement, url: string, label: string) {
   if (!video) return;
   
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  
+  if (!isIOS) return;
+
   const oldTracks = video.querySelectorAll ? video.querySelectorAll('track.ios-native-sub') : [];
   for (let i = 0; i < oldTracks.length; i++) {
     oldTracks[i].remove();
   }
-
-  if (video.textTracks) {
-    for (let i = 0; i < video.textTracks.length; i++) {
-      video.textTracks[i].mode = 'disabled';
-    }
-  }
   
-  if (url && isIOS) {
+  if (url) {
     const track = document.createElement('track');
     track.className = 'ios-native-sub';
     track.kind = 'subtitles';
@@ -77,6 +73,7 @@ function updateNativeTrack(video: HTMLVideoElement, url: string, label: string) 
     track.default = true;
     video.appendChild(track);
 
+    // Đảm bảo iOS nhận diện track ở chế độ ngầm để sẵn sàng hiển thị khi fullscreen
     setTimeout(() => {
       if (!video.textTracks) return;
       const isFullscreen = (video as any).webkitDisplayingFullscreen; 
@@ -87,7 +84,7 @@ function updateNativeTrack(video: HTMLVideoElement, url: string, label: string) 
           video.textTracks[i].mode = 'disabled';
         }
       }
-    }, 100);
+    }, 200);
   }
 }
 
@@ -115,8 +112,6 @@ export default function PlayerContent() {
 
     const rawData = params?.data;
     let rawUrl = Array.isArray(rawData) ? rawData.join('/') : rawData || '';
-    
-    // --- VÁ LỖI MẤT DẤU GẠCH CHÉO TRONG NEXT.JS ---
     rawUrl = rawUrl.replace(/(https?):\/+/g, "$1://");
 
     const poster = searchParams.get('poster') || '';
@@ -394,9 +389,6 @@ export default function PlayerContent() {
                                     } else {
                                       artInstance.subtitle.show = false;
                                       artInstance.isMainSubActive = false;
-                                      if (artInstance.template && artInstance.template.$subtitle) {
-                                        artInstance.template.$subtitle.innerHTML = '';
-                                      }
                                       updateNativeTrack(video, '', '');
                                     }
                                     artInstance.updateFontSizeVisibility?.();
@@ -443,9 +435,6 @@ export default function PlayerContent() {
                                   updateNativeTrack(video, defaultSub.url, defaultSub.name);
                                 } else {
                                   artInstance.isMainSubActive = false;
-                                  if (artInstance.template && artInstance.template.$subtitle) {
-                                      artInstance.template.$subtitle.innerHTML = '';
-                                  }
                                 }
                                 artInstance.updateFontSizeVisibility?.();
                             } catch (e) {}
@@ -466,7 +455,6 @@ export default function PlayerContent() {
                 fLoader: CustomFragmentLoader,
                 enableWorker: true,
                 lowLatencyMode: false,
-                
                 backBufferLength: 30,
                 maxBufferLength: 60,
                 maxMaxBufferLength: 180,
@@ -479,7 +467,6 @@ export default function PlayerContent() {
                 stretchShortVideoTrack: true, 
                 maxAudioFramesDrift: 1,       
                 maxFragLookUpTolerance: 0.2,
-                
                 capLevelToPlayerSize: true,
                 startLevel: -1,
                 testBandwidth: true,
@@ -545,7 +532,6 @@ export default function PlayerContent() {
 
         art.updateFontSizeVisibility = () => {
           const isActive = art.isMainSubActive || art.isDualSubActive;
-          
           if (isActive) {
               playerRef.current?.classList.add('has-active-sub');
           } else {
@@ -573,14 +559,16 @@ export default function PlayerContent() {
 
         setTimeout(() => art.updateFontSizeVisibility(), 200);
 
+        // CHỈNH SỬA CHÍNH CHO IOS: Fix lỗi mất sub khi chuyển đổi Fullscreen / Thường
         if (isIOS) {
           const videoEl = art.video;
 
           const handleBeginFullscreen = () => {
-            if (art.template.$subtitle) {
+            // Khi vào Fullscreen, ẩn Layer Sub của Artplayer đi
+            if (art.template && art.template.$subtitle) {
               art.template.$subtitle.style.setProperty('display', 'none', 'important');
             }
-            
+            // Kích hoạt textTracks nguyên bản của iOS hiển thị lên trên
             if (videoEl.textTracks) {
               for (let i = 0; i < videoEl.textTracks.length; i++) {
                 const track = videoEl.textTracks[i];
@@ -594,13 +582,17 @@ export default function PlayerContent() {
           };
 
           const handleEndFullscreen = () => {
-            if (art.template.$subtitle) {
+            // Khi thoát Fullscreen, trả lại quyền render sub cho Artplayer
+            if (art.template && art.template.$subtitle) {
               art.template.$subtitle.style.removeProperty('display');
             }
-
+            // Trả track iOS về dạng ẩn ngầm để tránh lỗi nhân đôi sub ở chế độ thường
             if (videoEl.textTracks) {
               for (let i = 0; i < videoEl.textTracks.length; i++) {
-                videoEl.textTracks[i].mode = 'hidden'; 
+                const track = videoEl.textTracks[i];
+                if (track.label && track.label !== 'artplayer' && track.label !== '') {
+                  track.mode = 'hidden'; 
+                }
               }
             }
           };
@@ -687,21 +679,18 @@ export default function PlayerContent() {
     return <h3 className="error-message" style={{ color: 'white', fontFamily: 'Arial, sans-serif', textAlign: 'center', padding: '16px', zIndex: 10000, position: 'relative' }}>{error}</h3>;
   }
 
-return (
+  return (
     <>
       <style dangerouslySetInnerHTML={{__html: `
-        /* 1. Import phông chữ từ Google Fonts */
         @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@600&display=swap');
 
-        /* 2. Tăng sức mạnh Selector để đè hoàn toàn CSS bên page.tsx */
-        html body .artplayer-app .art-video-player .art-subtitle, 
-        html body .artplayer-app .art-subtitle-secondary {
+        /* CHỈNH SỬA: Giới hạn selector để tránh làm biến mất phụ đề native trên iOS */
+        .artplayer-app .art-video-player .art-subtitle, 
+        .artplayer-app .art-subtitle-secondary {
             font-family: 'Montserrat', sans-serif !important;
-            font-weight: 600 !important; /* In đậm 100% giống nhau */
-            font-style: normal !important; /* Ép bỏ in nghiêng (italic) của sub song ngữ cũ nếu có */
+            font-weight: 600 !important;
+            font-style: normal !important;
             color: #ffffff !important;
-            
-            /* Đổ bóng 8 hướng để tạo viền đen (Stroke) sắc nét kết hợp bóng mờ bên dưới */
             text-shadow: 
                 2px 2px 0 #000, 
                -2px -2px 0 #000, 
@@ -714,7 +703,6 @@ return (
                 0px 4px 5px rgba(0,0,0,0.5) !important;
         }
 
-        /* 3. Canh lề mobile để các nút không bị che */
         @media (max-width: 768px) {
           .art-controls-left .art-control {
             margin-left: 0 !important;
@@ -723,7 +711,6 @@ return (
           }
         }
 
-        /* 4. Ẩn menu cỡ chữ khi không có class has-active-sub */
         .artplayer-app:not(.has-active-sub) .art-setting-item:has(.font-size-label) {
             display: none !important;
         }
